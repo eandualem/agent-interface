@@ -1902,6 +1902,20 @@ mod tests {
         .unwrap();
         sandboxed.access.restart_context = running.restart_context;
         sandboxed.access.mode_pending_until_restart = Some(false);
+        // Nor while it isn't known whether Development Access opens more folders.
+        assert_eq!(summary(&sandboxed), "No folder grants");
+        let tools = |enabled: bool, live: Option<bool>| {
+            serde_json::from_value(serde_json::json!({
+                "enabled": enabled,
+                "live": live,
+                "available": true,
+                "note": null,
+                "read_only": ["/tools"],
+                "writable": [],
+            }))
+            .unwrap()
+        };
+        sandboxed.access.development_access = tools(false, Some(false));
         assert_eq!(summary(&sandboxed), "Only its own folder");
         // While refreshing, confinement is not confirmed either.
         assert_eq!(
@@ -1918,27 +1932,18 @@ mod tests {
         stopped_ctx.launch_id = None;
         stopped.access.restart_context = Some(stopped_ctx);
         stopped.access.live_mode = None;
+        stopped.access.development_access = tools(false, None);
         assert_eq!(summary(&stopped), "Only its own folder");
-        // Development Access opens more folders: what runs counts, or the next start
-        // of a stopped agent.
+        // Of Development Access what runs counts, or the next start of a stopped agent.
         for (agent, enabled, live, own) in [
             (&sandboxed, true, Some(true), false),
             (&sandboxed, false, Some(true), false),
             (&sandboxed, false, None, false),
             (&sandboxed, true, Some(false), true),
             (&stopped, true, None, false),
-            (&stopped, false, None, true),
         ] {
             let mut agent = agent.clone();
-            agent.access.development_access = serde_json::from_value(serde_json::json!({
-                "enabled": enabled,
-                "live": live,
-                "available": true,
-                "note": null,
-                "read_only": ["/tools"],
-                "writable": [],
-            }))
-            .unwrap();
+            agent.access.development_access = tools(enabled, live);
             let said = summary(&agent);
             assert_eq!(said == "Only its own folder", own, "{enabled} {live:?}");
         }

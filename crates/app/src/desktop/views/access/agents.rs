@@ -567,11 +567,7 @@ impl Pane {
                 {
                     continue;
                 }
-                // Without Development Access read, what its sandbox opens isn't known.
-                let unread = fold == Fold::Folders
-                    && self.connection.development_access_listed()
-                    && agent.access.development_access.is_none();
-                let refreshing = unread || self.restart.is_refreshing(agent);
+                let refreshing = self.restart.is_refreshing(agent);
                 let Some(mut said) = fold_summary(fold, agent, model, refreshing) else {
                     continue;
                 };
@@ -2773,8 +2769,9 @@ pub(super) fn fold_summary(
                     .restart_context
                     .as_deref()
                     .is_some_and(|ctx| ctx.launch_state == LaunchState::Stopped);
-                // Development Access opens the folders of the tools too.
-                let tools = access.development_access.as_deref().is_some_and(|tools| {
+                // Development Access opens the folders of the tools too. Only the
+                // agent's own record says whether it is on.
+                let tools = access.development_access.as_deref().is_none_or(|tools| {
                     if stopped {
                         tools.enabled
                     } else {
