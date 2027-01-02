@@ -74,7 +74,7 @@ pub(super) fn too_old(core: &Path, path_env: &str) -> Option<String> {
         .next()?;
     let version = token.parse().ok()?;
     if MINIMUM_CORE > version {
-        Some(super::profile_picker::core_too_old(version))
+        Some(super::profile_picker::core_too_old(version, core))
     } else {
         None
     }
@@ -181,7 +181,10 @@ fn start_if_stopped(client: &Client, kept: &mut Kept) -> Result<Availability, St
     match client.service_availability(&|| true) {
         Availability::Stopped => {}
         Availability::TooOld(version) => {
-            return Err(super::profile_picker::core_too_old(version));
+            return Err(super::profile_picker::core_too_old(
+                version,
+                client.program(),
+            ));
         }
         now => return Ok(now),
     }
@@ -257,11 +260,11 @@ mod tests {
 
         assert_eq!(
             too_old(&old, "/usr/bin:/bin"),
-            Some(profile_picker::core_too_old("0.5.8"))
+            Some(profile_picker::core_too_old("0.5.8", &old))
         );
         assert_eq!(
             too_old(&extra, "/usr/bin:/bin"),
-            Some(profile_picker::core_too_old("0.5.8"))
+            Some(profile_picker::core_too_old("0.5.8", &extra))
         );
         assert_eq!(too_old(&current, "/usr/bin:/bin"), None);
         assert_eq!(too_old(&newer, "/usr/bin:/bin"), None);
@@ -285,8 +288,26 @@ mod tests {
         {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         }
-        assert_eq!(result, Some(profile_picker::core_too_old("0.5.8")));
+        assert_eq!(
+            result,
+            Some(profile_picker::core_too_old("0.5.8", &inherited))
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// A terminal may find another program by that name, or none.
+    #[test]
+    fn the_core_that_was_checked_is_the_one_to_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = "#!/bin/sh\necho 'agent-interface 0.5.8'\n";
+        let spaced = dir.path().join("a b");
+        std::fs::create_dir(&spaced).unwrap();
+        for (folder, quote) in [(dir.path(), ""), (spaced.as_path(), "'")] {
+            let core = write_test_script(folder, "agent-interface", body);
+            let line = too_old(&core, "/usr/bin:/bin").unwrap();
+            let command = format!("`{quote}{}{quote} upgrade`", core.display());
+            assert!(line.contains(&command), "{line}");
+        }
     }
 
     #[test]
@@ -305,6 +326,7 @@ mod tests {
             sent.display(),
         );
         let core = write_test_script(dir.path(), "agent-interface", &script);
+        let too_old = profile_picker::core_too_old("0.5.8", &core);
         let client = Client::for_test(
             core,
             dir.path().to_path_buf(),
@@ -315,17 +337,14 @@ mod tests {
         let mut kept: Kept = None;
         assert_eq!(
             start(&client, &mut kept),
-            Err(StartError::TooOld(profile_picker::core_too_old("0.5.8")))
+            Err(StartError::TooOld(too_old.clone()))
         );
         assert_eq!(kept, None);
         assert!(!sent.exists());
 
         let saved = Some((Action::Start, "019a8f3e7c2b7d4e9a1f2b3c4d5e6f74".into()));
         let mut kept = saved.clone();
-        assert_eq!(
-            start(&client, &mut kept),
-            Err(StartError::TooOld(profile_picker::core_too_old("0.5.8")))
-        );
+        assert_eq!(start(&client, &mut kept), Err(StartError::TooOld(too_old)));
         assert_eq!(kept, saved);
         assert!(!sent.exists());
 

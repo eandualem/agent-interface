@@ -174,6 +174,12 @@ fn service_words(window: WindowHandle<Browser>, cx: &mut VisualTestContext) -> O
         .unwrap()
 }
 
+#[cfg(debug_assertions)]
+fn too_old(machine: &Machine) -> String {
+    let client = machine.probe().client().unwrap();
+    crate::desktop::profile_picker::core_too_old("0.5.8", client.program())
+}
+
 /// Its update is taken back between the look at its version and the one at its record.
 #[cfg(debug_assertions)]
 #[gpui::test]
@@ -183,7 +189,7 @@ fn a_core_that_went_back_to_an_older_version_on_the_press_is_not_started(cx: &mu
     second_check(&mut vcx);
     machine.write("rollback", "agent-interface 0.5.8\n");
     click("start-core", &mut vcx);
-    let too_old = crate::desktop::profile_picker::core_too_old("0.5.8");
+    let too_old = too_old(&machine);
     assert_eq!(service_words(window, &mut vcx), Some(too_old));
     assert!(machine.sent().is_empty());
     close_browser(window, &mut vcx);
@@ -197,8 +203,11 @@ fn a_stopped_core_that_is_too_old_says_how_to_update_it(cx: &mut TestAppContext)
     machine.write("version", "agent-interface 0.5.8\n");
     let (_library, window, mut vcx) = cold_workspace(&machine, cx);
     second_check(&mut vcx);
-    let too_old = crate::desktop::profile_picker::core_too_old("0.5.8");
+    let too_old = too_old(&machine);
     assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
+    click("core-reason-copy", &mut vcx);
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_ref(), Some(&too_old));
     // Try again looks at it again.
     click("start-core", &mut vcx);
     assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
@@ -206,6 +215,44 @@ fn a_stopped_core_that_is_too_old_says_how_to_update_it(cx: &mut TestAppContext)
 
     machine.write("version", "agent-interface 0.5.9\n");
     click("start-core", &mut vcx);
+    wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
+    assert_eq!(machine.actions(), ["start_service"]);
+    close_browser(window, &mut vcx);
+}
+
+/// Under AGENTS, where the panel is narrow.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn why_core_is_not_started_is_copied_under_agents(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    assert!(!shows("core-reason-copy", &mut vcx));
+    machine.write("version", "agent-interface 0.5.8\n");
+    click("start-core", &mut vcx);
+    measure_notice(&mut vcx);
+    click("core-reason-copy", &mut vcx);
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(too_old(&machine)));
+    close_browser(window, &mut vcx);
+}
+
+/// Tab goes from Try again to Copy, and then back to the finder.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn why_core_is_not_started_is_copied_with_the_keyboard(cx: &mut TestAppContext) {
+    let machine = stopped_machine();
+    machine.write("version", "agent-interface 0.5.8\n");
+    let (_library, window, mut vcx) = bound_workspace(&machine, cx);
+    second_check(&mut vcx);
+    focus_panel(&mut vcx);
+    vcx.simulate_keystrokes("tab tab enter");
+    settle(&mut vcx);
+    let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(too_old(&machine)));
+    // Past Copy, and around to Try again.
+    machine.write("version", "agent-interface 0.5.9\n");
+    vcx.simulate_keystrokes("tab tab enter");
     wait_until(&mut vcx, window, |_, _| !machine.sent().is_empty());
     assert_eq!(machine.actions(), ["start_service"]);
     close_browser(window, &mut vcx);
@@ -591,7 +638,7 @@ fn a_busy_start_keeps_enter_and_space_out_of_the_finder(cx: &mut TestAppContext)
     assert_eq!(machine.actions(), ["start_service"]);
     window
         .update(&mut vcx, |browser, _, cx| {
-            assert!(browser.service_notice(cx).unwrap().selected);
+            assert!(browser.service_notice(cx).unwrap().selected.is_some());
             let (finder, _) = browser.new_panes.values().next().unwrap();
             assert_eq!(finder.read(cx).query_for_test(), "");
         })

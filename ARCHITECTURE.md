@@ -880,7 +880,8 @@ on its own with the original code and folder.
 Before sending `initialize`, `start_service`, or a fresh `join_profile`, a
 worker runs `agent-interface --version` (`desktop/core_service.rs::too_old`).
 If Core reports a version older than `MINIMUM_CORE`, the app stops before
-sending setup and tells the person to run `agent-interface upgrade`
+sending setup and tells the person to run `upgrade` with that very program, by
+its whole path, as a terminal may find another `agent-interface` or none
 (`desktop/profile_picker.rs::core_too_old`) — directly on the main line for
 `start_service` (`Service::Unserved`) and on the join page, leaving any kept
 request ID intact. On an unreadable, non-zero, or timed-out `--version` answer,

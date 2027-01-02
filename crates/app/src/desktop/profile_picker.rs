@@ -516,11 +516,15 @@ pub(super) fn whose_accounts(accounts: Accounts) -> Option<&'static str> {
     }
 }
 
-pub(super) fn core_too_old(version: impl std::fmt::Display) -> String {
+/// `program` is the Agent Interface Core that said it is `version`.
+pub(super) fn core_too_old(version: impl std::fmt::Display, program: &std::path::Path) -> String {
     let minimum = agent_interface_roster::profiles::MINIMUM_CORE;
+    // By its whole path: a terminal may find another one by name, or none.
+    let program = program.to_str().and_then(super::profile_management::quote);
+    let program = program.as_deref().unwrap_or("agent-interface");
     format!(
         "This computer\u{2019}s Agent Interface Core is version {version}. This app needs \
-         {minimum} or newer. Run `agent-interface upgrade`, then try again."
+         {minimum} or newer. Run `{program} upgrade`, then try again."
     )
 }
 
