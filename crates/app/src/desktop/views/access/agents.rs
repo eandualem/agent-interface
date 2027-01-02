@@ -2758,34 +2758,9 @@ pub(super) fn fold_summary(
                     note_on_first(notes.map(str::to_owned), more.len()).map(|note| (note, tone));
                 said
             } else {
-                // Only a sandbox keeps an agent to its own folder. While what
-                // it runs as is not known, the Runs row warns and this claims
-                // nothing.
-                let runs = runs_summary(agent, refreshing);
-                let sure = runs.tone == Summary::Plain
-                    && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
-                use agent_interface_roster::profiles::access::LaunchState;
-                let stopped = access
-                    .restart_context
-                    .as_deref()
-                    .is_some_and(|ctx| ctx.launch_state == LaunchState::Stopped);
-                // Development Access opens the folders of the tools too. Only the
-                // agent's own record says whether it is on.
-                let tools = access.development_access.as_deref().is_none_or(|tools| {
-                    if stopped {
-                        tools.enabled
-                    } else {
-                        tools.live != Some(false)
-                    }
-                });
-                let own =
-                    sure && !tools && access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed;
-                let none = if own {
-                    "Only its own folder"
-                } else {
-                    "No folder grants"
-                };
-                Said::new(none, Summary::Quiet)
+                // That it has its own folder alone is never said: a machine can open
+                // folders to all its agents (Machines), which isn't known here.
+                Said::new("No folder grants", Summary::Quiet)
             }
         }
         Fold::Browsers if !model.browsers_read && model.browsers.items.is_empty() => {
