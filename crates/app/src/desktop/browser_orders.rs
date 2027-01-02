@@ -10,7 +10,7 @@ use super::{
 };
 use agent_interface_roster::profiles::{
     Connection, Error,
-    access::{Failure, Refusal},
+    access::{Chosen, Failure, Refusal},
     browsers::{Browser, Complete, Create, Detail, Policies, Save, SignIn, SignInTo, Site},
 };
 use gpui::{App, AppContext as _, BackgroundExecutor, Context, Entity, EventEmitter, Global, Task};
@@ -47,8 +47,9 @@ pub(super) enum BrowserChange {
     /// Done: approve the sign-in's site.
     Complete(SignIn, Complete),
     CancelSignIn(SignIn),
-    /// Who may use one of its sites, as a change to the sites' revision.
-    Site(String, Site, Option<u64>),
+    /// Who may use one of its sites, as a change to the sites' revision, and
+    /// the agent it adds, if any, as it was chosen.
+    Site(String, Site, Option<u64>, Option<Chosen>),
     /// Decline an agent's site request, by its ID.
     Decline(String),
 }
@@ -489,6 +490,10 @@ fn words(change: &BrowserChange, failure: &Failure) -> String {
             let who = were_replaced(&refused.agents);
             format!("{who} Choose again and press Done.")
         }
+        (BrowserChange::Site(..), Failure::Refused(refused)) if replaced(refused) => {
+            let who = were_replaced(&refused.agents);
+            format!("{who} The site was not given. Choose again.")
+        }
         (_, failure) if not_known(failure) => NOT_KNOWN.to_owned(),
         (_, failure) => access_refusal(failure.clone()),
     }
@@ -541,8 +546,8 @@ fn send(connection: &Connection, change: BrowserChange) -> Result<Answer, Failur
         BrowserChange::CancelSignIn(sign_in) => connection
             .cancel_sign_in(&sign_in.id)
             .map(|()| Answer::Done),
-        BrowserChange::Site(id, site, revision) => connection
-            .set_browser_site(&id, &site, revision)
+        BrowserChange::Site(id, site, revision, added) => connection
+            .set_browser_site(&id, &site, revision, added.as_ref())
             .map(browser),
         BrowserChange::Decline(id) => connection
             .decline_browser_request(&id)

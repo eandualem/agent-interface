@@ -17,7 +17,7 @@
 //! a refusal whose message is written for the person.
 use super::{
     Connection, Error,
-    access::{Failure, Role},
+    access::{Chosen, Failure, Role},
     successful,
 };
 use crate::{RESPONSE_LIMIT, transport::local, views::encode};
@@ -712,12 +712,14 @@ impl Connection {
 
     /// Set who may use the browser `id` on the site `host`, as a change to
     /// its sites at `revision`: Core refuses it once they have changed
-    /// since. Runs on an I/O worker.
+    /// since. A home that takes the registration of the agent `added` with it
+    /// refuses it too once that agent was replaced. Runs on an I/O worker.
     pub fn set_browser_site(
         &self,
         id: &str,
         site: &Site,
         revision: Option<u64>,
+        added: Option<&Chosen>,
     ) -> Result<Detail, Failure> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -735,7 +737,16 @@ impl Connection {
             allow_all_agents: site.allow_all_agents,
             expected_revision: revision,
         };
-        self.browser_change_within("PUT", path, Some(json(&body)?), ONE_ORDER)
+        // Only of the agent just chosen: the others had the site already, and
+        // `revision` tells whether one of them lost it since.
+        let body = self.for_registrations(
+            json(&body)?,
+            "browser_site_registration_v1",
+            added
+                .into_iter()
+                .map(|agent| (agent.name.as_str(), agent.registration_id.as_deref())),
+        )?;
+        self.browser_change_within("PUT", path, Some(body), ONE_ORDER)
             .map_err(|failure| match failure {
                 Failure::Stale(_) => Failure::StaleSites,
                 other => other,

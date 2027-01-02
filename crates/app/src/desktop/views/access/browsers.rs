@@ -14,7 +14,7 @@ use crate::desktop::{
     views::connections::hinted,
 };
 use agent_interface_roster::profiles::{
-    access::{Agent, Capability, Grant, GrantEntry},
+    access::{Agent, Capability, Chosen, Grant, GrantEntry},
     browsers::{
         Browser, Complete, Create, CurrentPolicies, Detail, Holder, Policies, Request,
         RequestState, Save, Session, SignIn, SignInTo, Site, State, handover::HandoverState,
@@ -884,16 +884,23 @@ impl Pane {
     }
 
     /// Set who may use the browser `id` on `site`, as drawn from the sites
-    /// at `drawn`. Only from a detail read freshly and still at `drawn`, as
-    /// Core refuses a change to sites changed since.
-    pub(super) fn set_site(&mut self, id: &str, site: Site, drawn: u64, cx: &mut Context<Self>) {
+    /// at `drawn`, and whom that adds. Only from a detail read freshly and
+    /// still at `drawn`, as Core refuses a change to sites changed since.
+    pub(super) fn set_site(
+        &mut self,
+        id: &str,
+        site: Site,
+        drawn: u64,
+        added: Option<Chosen>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(detail) = self.browsing.detail.as_ref().filter(|d| d.browser.id == id) else {
             return;
         };
         if !self.browsing.detail_fresh || detail.sites_revision != Some(drawn) {
             return;
         }
-        let change = BrowserChange::Site(id.to_owned(), site, Some(drawn));
+        let change = BrowserChange::Site(id.to_owned(), site, Some(drawn), added);
         self.order(change, None, cx);
     }
 

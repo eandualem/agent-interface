@@ -270,6 +270,62 @@ fn chosen_agents_go_with_their_registrations_to_a_core_that_takes_them() {
     );
 }
 
+/// A change to a site carries the registration of the agent it adds alone, and
+/// only to a home that lists that it takes it.
+#[test]
+fn an_agent_added_to_a_site_goes_with_its_registration_to_a_home_that_takes_it() {
+    use crate::profiles::{
+        access::{Chosen, Failure},
+        browsers::Site,
+        secrets::tests::served,
+    };
+
+    let site = Site {
+        host: "docs.example.org".into(),
+        agents: vec!["writer".into(), "reader".into()],
+        allow_all_agents: false,
+    };
+    let reader = Chosen {
+        name: "reader".into(),
+        registration_id: Some("reg-2".into()),
+    };
+    let home = |listed: &str| json!({"profile_id":"0a1b2c3d4e5f","capabilities":[listed]});
+    let changed = json!({"detail": {
+        "code": "registration_changed", "message": "Registered again.", "agents": ["reader"],
+    }});
+    let (c, server) = served(vec![
+        (200, home("browser_site_registration_v1")),
+        (409, changed),
+        // Nobody is added: the home is not asked.
+        (200, fixture("browser-default-held")),
+        (200, home("browser_grants_registration_v1")),
+        (200, fixture("browser-default-held")),
+        older_home(),
+        (200, fixture("browser-default-held")),
+    ]);
+    let set = |added| c.set_browser_site("signed-in-browser", &site, Some(2), added);
+    match set(Some(&reader)) {
+        Err(Failure::Refused(refused)) => assert_eq!(*refused.agents, ["reader"]),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    set(None).unwrap();
+    set(Some(&reader)).unwrap();
+    set(Some(&reader)).unwrap();
+
+    let requests = server.join().unwrap();
+    let bodies: Vec<Value> = requests
+        .iter()
+        .filter(|request| request.starts_with("put "))
+        .map(|request| serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap())
+        .collect();
+    let by_name = json!({
+        "agents": ["writer", "reader"], "allow_all_agents": false, "expected_revision": 2,
+    });
+    let mut checked = by_name.clone();
+    checked["expected_registration_ids"] = json!({ "reader": "reg-2" });
+    assert_eq!(bodies, [checked, by_name.clone(), by_name.clone(), by_name]);
+}
+
 #[test]
 fn browser_mutations_route_correctly_and_surface_refusals_and_invalid_ids() {
     use crate::profiles::{
@@ -495,10 +551,10 @@ fn the_default_browser_its_sites_sign_in_and_requests_are_read_and_changed() {
         agents: vec!["writer".into()],
         allow_all_agents: false,
     };
-    c.set_browser_site("signed-in-browser", &site, Some(2))
+    c.set_browser_site("signed-in-browser", &site, Some(2), None)
         .unwrap();
     assert_eq!(
-        c.set_browser_site("signed-in-browser", &site, Some(2)),
+        c.set_browser_site("signed-in-browser", &site, Some(2), None),
         Err(Failure::StaleSites)
     );
     assert_eq!(

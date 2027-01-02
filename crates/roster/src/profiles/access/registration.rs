@@ -116,7 +116,8 @@ impl Connection {
         Ok(path)
     }
 
-    /// Save, Done and bulk edits carry exactly the names in the request.
+    /// Save, Done and bulk edits carry exactly the names in the request, a
+    /// change to a browser's site only the agent it adds.
     pub(in crate::profiles) fn for_registrations<'a>(
         &self,
         mut body: Value,

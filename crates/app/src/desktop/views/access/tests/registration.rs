@@ -723,3 +723,67 @@ fn only_an_older_home_or_an_absent_capability_allows_names(cx: &mut gpui::TestAp
     }
     h.finish();
 }
+
+/// An agent chosen for a site in its menu is the one the menu showed. Once
+/// another has its name, Core refuses the change, the card says so, and the one
+/// listed then can be chosen.
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn a_site_goes_only_to_the_agent_its_menu_showed(cx: &mut gpui::TestAppContext) {
+    const HOST: &str = "docs.example.org";
+    const ADD: &str = "access-site-agent-signed-in-browser-docs.example.org-2-add-worker";
+    let core = FakeCore::start_listing("site-replaced", &["browser_site_registration_v1"]);
+    let mut detail: Value = serde_json::from_str(DEFAULT_HELD_FIXTURE).unwrap();
+    detail["browser"]["machine"] = json!("5f2c9e0d1b7a4e38");
+    let listed = detail["browser"].clone();
+    let mut h = AccessHarness::open_listed_browser_on(cx, core, &detail.to_string(), &listed);
+    h.visual.simulate_resize(gpui::size(px(1100.0), px(2400.0)));
+    let site = format!("{DEFAULT_PATH}/sites/{HOST}");
+    let choose = |h: &mut AccessHarness| {
+        h.window
+            .update(&mut h.visual, |pane, _, cx| {
+                let mut hasher = std::hash::DefaultHasher::new();
+                std::hash::Hash::hash(&(DEFAULT_ID, HOST), &mut hasher);
+                pane.menu = Some(Menu::SiteAgent(std::hash::Hasher::finish(&hasher)));
+                cx.notify();
+            })
+            .unwrap();
+        draw_window(&mut h.visual);
+        let at = h.visual.debug_bounds(ADD).expect("the worker is offered");
+        let cursor = h.core.request_cursor();
+        h.visual
+            .simulate_click(at.center(), gpui::Modifiers::none());
+        drive_until_request(&h.core, &mut h.visual, cursor, "PUT", &site, TEST_TIMEOUT).json()
+    };
+    let sent_for = |registration: &str| {
+        json!({
+            "agents": ["writer", "worker"], "allow_all_agents": true, "expected_revision": 2,
+            "expected_registration_ids": { "worker": registration },
+        })
+    };
+
+    let held = replace_unseen(&mut h, "worker");
+    h.core.enqueue("PUT", &site, registration_changed("worker"));
+    assert_eq!(choose(&mut h), sent_for(WORKER));
+    held.release();
+    h.settled();
+    wait_until(&mut h.visual, h.window, TEST_TIMEOUT, |pane, _| {
+        let worker = pane.model.as_ref().and_then(|model| model.agent("worker"));
+        worker.is_some_and(|worker| worker.registration_id.as_deref() == Some(NEW))
+            && pane.browsing.detail_fresh
+    });
+    h.settle();
+    h.window
+        .read_with(&h.visual, |pane, cx| {
+            assert_eq!(
+                refused(pane, DEFAULT_ID, cx),
+                Some("worker was replaced. The site was not given. Choose again.")
+            );
+        })
+        .unwrap();
+
+    h.core.enqueue("PUT", &site, FakeReply::ok(&detail));
+    assert_eq!(choose(&mut h), sent_for(NEW));
+    h.settled();
+    h.finish();
+}

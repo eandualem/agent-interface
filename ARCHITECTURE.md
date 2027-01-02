@@ -1482,8 +1482,8 @@ closes a pending role confirmation.
 
 Before a write that can carry a registration, its worker asks
 `GET /api/profile/home` once on the same binding. Only
-`agent_access_registration_v1` and `browser_grants_registration_v1` come from
-that answer. A joined machine can list different capabilities in
+`agent_access_registration_v1`, `browser_grants_registration_v1` and
+`browser_site_registration_v1` come from that answer. A joined machine can list different capabilities in
 `GET /api/profile`. A capability absent from the home's list means names
 only. On the exact missing-route reply
 (404, `not_found`, `the API has no such route`), Access uses names only,
@@ -1846,7 +1846,10 @@ the name when the request arrives. Each machine's default
 signed-in browser (`is_default`), and a named browser once it has a
 `sites_revision`, is given site by site, never whole: its card lists its
 sites with the agents of each, sent per host with the `sites_revision` the
-card was drawn from, and the agents' open site requests
+card was drawn from, and with the registration of the agent just added
+(`expected_registration_ids`, that one name only) where the home lists
+`browser_site_registration_v1`, so Core gives the site to no other agent of its
+name; and the agents' open site requests
 (`GET /api/browser-requests?state=open`) with Sign in, Decline, and Done
 or Cancel while the owner signs in. After each poll a separate read, so a
 slow one holds up nothing else, reads the sites of every browser given site
