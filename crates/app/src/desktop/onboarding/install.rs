@@ -778,7 +778,7 @@ mod tests {
     fn an_older_core_is_not_sent_initialize_and_keeps_only_an_earlier_request() {
         let (directory, core) = fake(&[Some(("completed", "initialized", "none"))]);
         std::fs::write(directory.path().join("version"), "agent-interface 0.5.8\n").unwrap();
-        let expected = crate::desktop::profile_picker::core_too_old("0.5.8");
+        let expected = crate::desktop::profile_picker::core_too_old("0.5.8", &core);
 
         // Fresh try clears the request ID and never sends setup.
         let mut fresh = None;

@@ -114,9 +114,9 @@ impl Service {
                         Availability::Stopped if missed => Phase::Ready,
                         Availability::Updating => Phase::Updating,
                         // Try again looks at it anew, once it was updated.
-                        Availability::TooOld(version) => {
-                            Phase::Failed(crate::desktop::profile_picker::core_too_old(version))
-                        }
+                        Availability::TooOld(version) => Phase::Failed(
+                            crate::desktop::profile_picker::core_too_old(version, client.program()),
+                        ),
                         _ => Phase::Checking,
                     };
                     // Core can stop and return between two looks, after the lookup

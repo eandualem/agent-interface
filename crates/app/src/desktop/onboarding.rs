@@ -2255,7 +2255,10 @@ mod tests {
         ];
         let tmux = Some(PathBuf::from("/usr/bin/tmux"));
         let probe = Probe::for_test("/usr/bin", found, tmux, Core::ListUnavailable);
-        let expected = crate::desktop::profile_picker::core_too_old("0.5.8");
+        let expected = crate::desktop::profile_picker::core_too_old(
+            "0.5.8",
+            std::path::Path::new("/usr/bin/agent-interface"),
+        );
         let onboarding = cx.new(|cx| Onboarding::for_test(&Settings::default(), true, cx));
         onboarding.update(cx, |view, cx| {
             view.service = Service::Unserved(expected.clone());

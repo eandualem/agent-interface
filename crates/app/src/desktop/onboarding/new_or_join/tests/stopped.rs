@@ -174,6 +174,12 @@ fn service_words(window: WindowHandle<Browser>, cx: &mut VisualTestContext) -> O
         .unwrap()
 }
 
+#[cfg(debug_assertions)]
+fn too_old(machine: &Machine) -> String {
+    let client = machine.probe().client().unwrap();
+    crate::desktop::profile_picker::core_too_old("0.5.8", client.program())
+}
+
 /// Its update is taken back between the look at its version and the one at its record.
 #[cfg(debug_assertions)]
 #[gpui::test]
@@ -183,7 +189,7 @@ fn a_core_that_went_back_to_an_older_version_on_the_press_is_not_started(cx: &mu
     second_check(&mut vcx);
     machine.write("rollback", "agent-interface 0.5.8\n");
     click("start-core", &mut vcx);
-    let too_old = crate::desktop::profile_picker::core_too_old("0.5.8");
+    let too_old = too_old(&machine);
     assert_eq!(service_words(window, &mut vcx), Some(too_old));
     assert!(machine.sent().is_empty());
     close_browser(window, &mut vcx);
@@ -197,7 +203,7 @@ fn a_stopped_core_that_is_too_old_says_how_to_update_it(cx: &mut TestAppContext)
     machine.write("version", "agent-interface 0.5.8\n");
     let (_library, window, mut vcx) = cold_workspace(&machine, cx);
     second_check(&mut vcx);
-    let too_old = crate::desktop::profile_picker::core_too_old("0.5.8");
+    let too_old = too_old(&machine);
     assert_eq!(service_words(window, &mut vcx).as_ref(), Some(&too_old));
     // Try again looks at it again.
     click("start-core", &mut vcx);
