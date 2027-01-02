@@ -477,8 +477,15 @@ fn the_detail_opens_only_an_agent_the_list_draws(cx: &mut gpui::TestAppContext) 
 
 /// The list of browsers can be older than the agent's record.
 #[gpui::test]
-fn an_opened_browsers_row_never_says_none_of_an_agent_that_has_one(cx: &mut gpui::TestAppContext) {
-    const NONE: &str = "access-browsers-none";
+fn no_browsers_is_not_said_while_an_agent_has_one_not_read_yet(cx: &mut gpui::TestAppContext) {
+    fn said(h: &AccessHarness) -> Vec<String> {
+        let texts = h
+            .window
+            .read_with(&h.visual, |pane, _| pane.selection.borrow().texts())
+            .unwrap();
+        let about = |text: &String| text == "No browsers yet." || text == "A browser not read yet.";
+        texts.into_iter().filter(about).collect()
+    }
     let mut h = AccessHarness::open_with(cx, "unlisted-browser", r#"{"items":[]}"#, |agents| {
         agents["items"][0]["execution_access"]["grants"] = json!([{
             "id": "019c0000000070008000000000000021",
@@ -500,19 +507,19 @@ fn an_opened_browsers_row_never_says_none_of_an_agent_that_has_one(cx: &mut gpui
         pane.model.as_ref().is_some_and(|model| model.browsers_read)
     });
     h.open_fold(agents::Fold::Browsers);
-    assert!(h.visual.debug_bounds(NONE).is_none());
-    let texts = h
-        .window
-        .read_with(&h.visual, |pane, _| pane.selection.borrow().texts())
-        .unwrap();
-    assert!(
-        texts.iter().any(|text| text == "A browser not read yet."),
-        "{texts:?}"
-    );
-
+    assert_eq!(said(&h), ["A browser not read yet."]);
     h.select("reviewer");
     h.open_fold(agents::Fold::Browsers);
-    assert!(h.visual.debug_bounds(NONE).is_some());
+    assert_eq!(said(&h), ["No browsers yet."]);
+
+    // The Browsers tab stands for every agent.
+    h.window
+        .update(&mut h.visual, |pane, window, cx| {
+            pane.show(Shown::Browsers, window, cx);
+        })
+        .unwrap();
+    draw_window(&mut h.visual);
+    assert_eq!(said(&h), ["A browser not read yet."]);
     h.finish();
 }
 
