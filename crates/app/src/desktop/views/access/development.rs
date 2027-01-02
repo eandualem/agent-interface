@@ -129,8 +129,9 @@ impl Pane {
             )));
         }
         card = card.child(note(
-            "When on, it reads and runs installed tools inside its sandbox, with no access to \
-             personal files, credentials or other agents’ folders outside the listed paths.",
+            "When on, it reads and runs installed tools inside its sandbox. The switch itself \
+             opens no personal files, credentials or other agents’ folders outside the listed \
+             paths.",
         ));
         if !state.read_only.is_empty() {
             card = card.child(note("Read-only from its next start, if on"));
