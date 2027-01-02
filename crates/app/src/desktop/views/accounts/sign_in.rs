@@ -2535,7 +2535,9 @@ impl Dialog {
                         )
                         .debug_selector(|| "sign-in-end-other".into())
                         .when(can, |el| {
-                            el.on_click(cx.listener(|dialog, _, _, cx| dialog.end_other(cx)))
+                            el.on_click(ui::fresh_click(
+                                cx.listener(|dialog, _, _, cx| dialog.end_other(cx)),
+                            ))
                         });
                     }
                     ui::button_if(
