@@ -1404,8 +1404,8 @@ impl Conversation {
             return div().into_any_element();
         }
         let t = tokens();
-        let can_send = self.can_send(cx);
-        self.presented_draft = (self.draft(cx).is_empty(), can_send);
+        self.presented_draft = self.draft_state(cx);
+        let can_send = self.presented_draft.2;
         self.forget_images(window);
         let attachable = self.attachable();
         self.field

@@ -566,6 +566,7 @@ fn the_streams_runs_enter_and_leave_the_book_between_list_reads() {
     book.apply(run(REVIEW, "queued"), later);
     book.apply(run(REVIEW, "running"), later);
     assert_eq!(ids(book.runs().active()), [REVIEW]);
+    book.apply(run(REVIEW, "queued"), later);
     assert_eq!(book.runs().active()[0].state, "running");
     book.age_at(None, later);
     assert!(!book.runs().stale, "its age counts from the frame");

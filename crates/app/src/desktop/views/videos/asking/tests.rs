@@ -366,6 +366,24 @@ fn a_message_points_at_the_moment_at_which_it_was_begun(cx: &mut TestAppContext)
     desk.harness.finish();
 }
 
+/// Spaces alone are nothing written: what follows them is about what is on screen then.
+#[gpui::test]
+fn spaces_alone_begin_no_message_and_keep_no_moment(cx: &mut TestAppContext) {
+    let mut desk = Desk::new("video-chat-spaces", cx);
+    desk.keys("c");
+    desk.stand_at(9_200);
+    desk.keys("h space");
+    desk.keys("home delete");
+    assert_eq!(desk.written(), " ");
+    assert!(!desk.has_moment(), "nothing is written any more");
+    desk.stand_at(20_000);
+    desk.keys("h");
+    assert!(desk.has_moment());
+    assert_eq!(desk.ask("here"), moment("7", 20_000, "0:20"));
+    drop(desk.videos);
+    desk.harness.finish();
+}
+
 #[gpui::test]
 fn a_moment_taken_off_stays_off(cx: &mut TestAppContext) {
     let mut desk = Desk::new("video-chat-no-moment", cx);

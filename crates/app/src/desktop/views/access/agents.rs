@@ -2764,7 +2764,22 @@ pub(super) fn fold_summary(
                 let runs = runs_summary(agent, refreshing);
                 let sure = runs.tone == Summary::Plain
                     && runs.note.is_none_or(|(_, tone)| tone != Summary::Warm);
-                let own = sure && access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed;
+                use agent_interface_roster::profiles::access::LaunchState;
+                let stopped = access
+                    .restart_context
+                    .as_deref()
+                    .is_some_and(|ctx| ctx.launch_state == LaunchState::Stopped);
+                // Development Access opens the folders of the tools too. Only the
+                // agent's own record says whether it is on.
+                let tools = access.development_access.as_deref().is_none_or(|tools| {
+                    if stopped {
+                        tools.enabled
+                    } else {
+                        tools.live != Some(false)
+                    }
+                });
+                let own =
+                    sure && !tools && access.live_mode.unwrap_or(access.mode) == Mode::Sandboxed;
                 let none = if own {
                     "Only its own folder"
                 } else {
