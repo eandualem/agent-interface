@@ -431,9 +431,10 @@ pub(super) struct Conversation {
     painted: Option<u64>,
     /// The message box lays its field across the box, its buttons under it.
     tall: bool,
-    /// Last presented `(draft_is_empty, can_send)` pair, so typing characters
-    /// that keep both unchanged does not notify the conversation panel.
-    presented_draft: (bool, bool),
+    /// Last presented `(draft_is_empty, draft_is_blank, can_send)`, so typing
+    /// characters that keep them unchanged does not notify the conversation panel.
+    /// A blank draft has nothing but spaces.
+    presented_draft: (bool, bool, bool),
     /// Images added to the draft, how many are still being read, and why
     /// the last one could not be.
     draft_images: Vec<images::Picked>,
@@ -1391,7 +1392,7 @@ impl Conversation {
                         conversation.restored_text = None;
                     } else {
                         conversation.restored_text = None;
-                        if conversation.presented_draft.0 && !value.is_empty() {
+                        if conversation.presented_draft.1 && !value.trim().is_empty() {
                             conversation.begin_writing(cx);
                         }
                         if conversation.composition_span.is_some() {
@@ -1491,7 +1492,7 @@ impl Conversation {
             clock: super::Clock::default(),
             painted: None,
             tall: false,
-            presented_draft: (true, false),
+            presented_draft: (true, true, false),
             draft_images: Vec::new(),
             loading_images: 0,
             image_note: None,
@@ -2294,9 +2295,7 @@ impl Conversation {
     /// Clear local and persisted draft state when the composer becomes empty.
     fn clear_empty_draft(&mut self, binding: &DraftBinding, cx: &mut Context<Self>) {
         self.draft_revision = None;
-        if self.draft(cx).is_empty() {
-            self.put_moment(None);
-        }
+        self.put_moment(None);
         self.restored_dropped_images.clear();
         self.dropped_images_notice = None;
         self.prior_may_have_arrived = false;
@@ -3809,8 +3808,10 @@ impl Conversation {
         cx.notify();
     }
 
-    fn draft_state(&self, cx: &gpui::App) -> (bool, bool) {
-        (self.draft(cx).is_empty(), self.can_send(cx))
+    fn draft_state(&self, cx: &gpui::App) -> (bool, bool, bool) {
+        let draft = self.draft(cx);
+        let blank = draft.trim().is_empty();
+        (draft.is_empty(), blank, self.can_send(cx))
     }
 
     fn can_send(&self, cx: &gpui::App) -> bool {
