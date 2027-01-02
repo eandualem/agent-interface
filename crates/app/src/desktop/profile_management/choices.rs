@@ -965,6 +965,7 @@ impl Form {
                 runtime,
                 shown,
                 self.stops.clone(),
+                self.scroll.clone(),
                 window,
                 cx,
             )

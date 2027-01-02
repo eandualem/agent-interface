@@ -2,7 +2,7 @@ use super::super::words;
 use crate::desktop::{tests::FakeReply, views::test_core::BoundViewHarness};
 use agent_interface_model::{View, ViewKind};
 use agent_interface_roster::profiles::runtime_accounts::SignInState;
-use gpui::{ClipboardItem, Entity};
+use gpui::{ClipboardItem, Entity, px};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -175,6 +175,44 @@ fn a_code_brought_back_is_sent_only_once_confirmed_and_signs_in(cx: &mut gpui::T
         Some("b")
     );
     harness.finish();
+}
+
+#[gpui::test]
+fn a_picked_up_code_comes_into_sight_in_a_short_window(cx: &mut gpui::TestAppContext) {
+    let (mut harness, accounts) = open(cx);
+    let waiting = sign_in(
+        "s1",
+        "waiting",
+        "paste_into_app",
+        Some("https://example.org/login"),
+    );
+    for (method, at) in [("POST", "/sign-ins"), ("GET", "/sign-ins/s1")] {
+        harness
+            .core
+            .route(method, &path(at), FakeReply::ok(&waiting));
+    }
+    harness
+        .visual
+        .simulate_resize(gpui::size(px(640.), px(300.)));
+    add(&mut harness, &accounts, None);
+    let dialog = dialog(&harness, &accounts);
+    harness.update(|_, window, cx| {
+        window.activate_window();
+        dialog.update(cx, |dialog, cx| dialog.continue_in_browser(cx))
+    });
+    harness.wait_until(|_, cx| dialog.read(cx).action().is_some());
+    beat(&mut harness);
+    harness
+        .visual
+        .write_to_clipboard(ClipboardItem::new_string("ABC-123".into()));
+    beat(&mut harness);
+    harness.wait_until(|_, cx| dialog.read(cx).picked.is_some());
+    harness.visual.run_until_parked();
+    let send = harness.visual.debug_bounds("sign-in-send-picked").unwrap();
+    assert!(
+        send.top() >= px(0.) && send.bottom() <= px(300.),
+        "{send:?}"
+    );
 }
 
 #[gpui::test]

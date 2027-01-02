@@ -153,6 +153,23 @@ fn a_picked_up_code_can_be_sent_once_by_key(cx: &mut TestAppContext) {
     confirm(true, cx);
 }
 
+#[gpui::test]
+fn a_picked_up_code_comes_into_sight_with_its_button(cx: &mut TestAppContext) {
+    let (_machine, _library, window, mut cx) = open(Step::Paste, cx);
+    cx.simulate_resize(gpui::size(px(640.), px(420.)));
+    settle(&mut cx);
+    // As long as a real one, which takes more than one line.
+    cx.write_to_clipboard(ClipboardItem::new_string("example".repeat(13)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(&mut cx);
+    let send = cx.debug_bounds("sign-in-send-picked").unwrap();
+    assert!(
+        send.top() >= px(0.) && send.bottom() <= px(420.),
+        "{send:?}"
+    );
+    close_browser(window, &mut cx);
+}
+
 fn confirm(send: bool, cx: &mut TestAppContext) {
     let (machine, _library, window, mut cx) = open(Step::Paste, cx);
     cx.write_to_clipboard(ClipboardItem::new_string("example".into()));

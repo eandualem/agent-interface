@@ -25,12 +25,14 @@ impl FirstSignIn {
     /// Sign in to `runtime` on this machine, at once: the button that opened
     /// it said so. `snapshot` is the machine's accounts as just read. While
     /// `shown` is false, no page opens and the clipboard is left alone.
+    /// `scroll` is what moves the page it stands on.
     pub(in crate::desktop) fn new(
         connection: Connection,
         snapshot: &Snapshot,
         runtime: String,
         shown: Rc<Cell<bool>>,
         stops: Option<Stops>,
+        scroll: gpui::ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -66,6 +68,7 @@ impl FirstSignIn {
             );
             dialog.alone = true;
             dialog.stops = stops;
+            dialog.scroll = scroll;
             dialog.continue_in_browser(cx);
             dialog
         });
