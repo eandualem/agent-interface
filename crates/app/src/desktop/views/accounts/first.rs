@@ -3,7 +3,7 @@
 //! machine, and over once an account is signed in. Nobody is asked who
 //! uses the account, since there is no agent yet.
 use super::sign_in::{Dialog, Ended, FieldClosed, Picked, Place, Spot};
-use crate::desktop::components::Stops;
+use crate::desktop::components::{Reveal, Stops};
 use agent_interface_roster::profiles::{Connection, runtime_accounts::Snapshot};
 use gpui::{Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*};
 use std::{cell::Cell, rc::Rc};
@@ -69,7 +69,7 @@ impl FirstSignIn {
             );
             dialog.alone = true;
             dialog.stops = stops;
-            dialog.scroll = scroll;
+            dialog.sight = Some((Reveal::default(), scroll));
             dialog.continue_in_browser(cx);
             dialog
         });

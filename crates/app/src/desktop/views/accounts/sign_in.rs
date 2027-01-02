@@ -199,10 +199,9 @@ pub(super) struct Dialog {
     pub(super) alone: bool,
     /// The first-run guide's keyboard and scroll, also while this child draws.
     pub(super) stops: Option<ui::Stops>,
-    /// Brings a code picked up, with the button that sends it, into sight.
-    sight: ui::Reveal,
-    /// What scrolls the dialog: its own cover, or the page it stands alone on.
-    pub(super) scroll: gpui::ScrollHandle,
+    /// Brings a code picked up, with the button that sends it, into sight on
+    /// the page it stands alone on, which the handle scrolls.
+    pub(super) sight: Option<(ui::Reveal, gpui::ScrollHandle)>,
     /// Signing in to a kept account again, by account ID, rather than adding one.
     renewal_account: Option<String>,
     /// The agent signed in from its pane, by name: Core picks its account,
@@ -588,8 +587,7 @@ impl Dialog {
             scoped,
             alone: false,
             stops: None,
-            sight: ui::Reveal::default(),
-            scroll: gpui::ScrollHandle::new(),
+            sight: None,
             renewal_account: None,
             agent: None,
             registration_id: None,
@@ -1217,10 +1215,6 @@ impl Dialog {
         self.stage = Stage::Running(action);
         if !self.wants_code() {
             self.picked = None;
-            // What comes while nobody sees it is read from its top.
-            if !self.alone && !self.visible.get() {
-                self.scroll.set_offset(Default::default());
-            }
             if outcome_unknown && !ended {
                 if let Some((field, _)) = &self.typing {
                     let value = field.read(cx).value().to_owned();
@@ -1631,8 +1625,8 @@ impl Dialog {
             .filter(|code| CodeFormat::admits(format, code) && self.page() != Some(*code))
             .map(str::to_owned);
         self.clipboard = Some(text);
-        if self.picked.is_some() {
-            self.sight.answered();
+        if let Some((sight, _)) = self.sight.as_ref().filter(|_| self.picked.is_some()) {
+            sight.answered();
         }
         cx.notify();
     }
@@ -2346,7 +2340,6 @@ impl Dialog {
             .absolute()
             .inset_0()
             .scrolls_y()
-            .track_scroll(&self.scroll)
             .pt(px(t.space.s24))
             .pb(px(t.space.s24))
             .px(px(t.space.s16))
@@ -2890,7 +2883,11 @@ impl Dialog {
                         .flex()
                         .flex_col()
                         .gap(px(t.space.s6))
-                        .child(self.sight.answer(false, &self.scroll))
+                        .children(
+                            self.sight
+                                .as_ref()
+                                .map(|(sight, scroll)| sight.answer(false, scroll)),
+                        )
                         .child(line(
                             self,
                             cx,
