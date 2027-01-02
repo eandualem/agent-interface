@@ -696,7 +696,7 @@ fn a_frame_asks_for_a_read_only_when_it_does_not_tell_the_whole() {
     // The list has this revision: what a launch makes of the record changed.
     for kind in ["agent.place", "agent.access", "agent.access"] {
         push(&stream, kind, json!({"agent": "worker", "revision": 3}));
-        assert!(matches!(next(), Ask::ReadSoon), "{kind}");
+        assert!(matches!(next(), Ask::Read), "{kind}");
     }
     push(&stream, "resync", json!({}));
     assert!(matches!(next(), Ask::Missed), "events were missed");

@@ -814,7 +814,7 @@ web page hands on is not noted, as its release stays with the page
 apart (`held::PageEscapes`), each other key is a press. The
 guards of first run, the Terms and the profile's screens ask it, and so do Settings,
 the views and the quick view, where Escape held on closes one thing alone, and every
-`NameField` before Enter sends what is in it. An agent takes Escape as the order to
+`NameField` before Enter sends what is in it or Escape leaves it. An agent takes Escape as the order to
 stop, so a terminal gets the repeats of one only where it got the press
 (`Browser::escape_in_terminal`). A release that X lost costs it the next press, as it
 does every guard here. The finder and the profile picker
@@ -1300,7 +1300,8 @@ answer counts only while the session, the numbering of its rows, the pane and wh
 is selected are those it was asked from. Whether the place is in sight is decided
 by the terminal's worker, in the order of the steps. What it finds is a `Selection`, which stays
 on its rows as more output comes. The history of a session that has ended can't be
-read, so there only the last screen is searched. Files are saved
+read, so there only the last screen is searched, in the pane that was pressed last.
+The first screen of another window or session takes back what the bar said. Files are saved
 atomically, and a theme that fails to read leaves Dark in use with the reason
 shown in Settings.
 The Appearance picker keeps each readable theme’s resolved colours and light
@@ -1980,8 +1981,10 @@ for a registration the roster doesn't hold or can't be read each ask the roster
 worker for a read. An `agent.access` at a revision the list already holds asks too: the
 revision counts the record's edits, and Core repeats the event when a launch changes what
 the list makes of it, such as the mode a session runs in.
-Such a read begins five seconds after the end of the last one at the earliest
-(`APART`), so that many changes together, or a stream that breaks again and
+A new place or access is read at once: the state and the runs of an agent that was
+started or moved show before that read, and only the list says in which mode it runs and
+on which machine. Any other such read begins five seconds after the end of the last one
+at the earliest (`APART`), so that many changes together, or a stream that breaks again and
 again, don't fill a slow line with whole lists. What a person does
 (`read_now`, a window that shows again) is read at once. So is a restart that the
 last list doesn't tell of as it is: the list has a restart only while it is under
@@ -1989,8 +1992,7 @@ way, a pane asks how it ended only once it has seen it there, and a pane on anot
 machine opens again only after a newer list. So a step of a restart is read at once
 until a list holds that restart, and its end always. While the last list holds any,
 the stream's opening and its end, `resync` and a frame that can't be read
-(`Change::Read`) are read at once too, since the restart may have ended unheard. A new
-place or access never is. A restart that begins and ends between two reads, while the stream is
+(`Change::Read`) are read at once too, since the restart may have ended unheard. A restart that begins and ends between two reads, while the stream is
 down, is not seen. Runs that come while a read is due don't put it off. A read that was out when a change
 arrived applies that change again to what it read, so an older read never puts
 an older state back on screen. A service that does not know a kind ignores it.

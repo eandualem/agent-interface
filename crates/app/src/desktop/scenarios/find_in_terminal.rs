@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     desktop::{
-        Browser,
+        Browser, held,
         settings_profiles::Origin,
         shortcuts,
         tests::{FakeCore, FakeReply},
@@ -194,10 +194,16 @@ fn finds_in_the_last_screen(label: &str, over_settings: bool, cx: &mut TestAppCo
     }
     core.repaint_remote_terminal(b"SECOND_SCREEN");
     wait_for_terminal_text(window, &mut vcx, &pane, "SECOND_SCREEN");
+    // What was found stood on the screen before.
+    wait_until(&mut vcx, window, |browser, cx| {
+        browser.terminals[&pane].read(cx).found().is_none()
+    });
     if over_settings {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         vcx.refresh().unwrap();
+        // Held on, it closes Settings alone.
+        held::repeat_escape(&mut vcx);
     }
     finds(&mut vcx, "x", Found::default());
     assert!(typed(&received).is_empty(), "{:?}", typed(&received));

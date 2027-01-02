@@ -2111,7 +2111,12 @@ impl Render for TerminalView {
                     view.not_given = None;
                     view.answer_dismissed = true;
                     let mut program_pointer = None;
-                    view.input = hit.filter(|_| !view.panes().is_finished());
+                    let finished = view.panes().is_finished();
+                    view.input = hit.filter(|_| !finished);
+                    // An ended session takes no input, but its panes are searched.
+                    if let Some(pane) = hit.filter(|_| finished) {
+                        view.initial_input = pane;
+                    }
                     let address = (event.modifiers.secondary() && event.click_count == 1)
                         .then(|| grid.underlined_at(event.position))
                         .flatten();
@@ -5264,6 +5269,38 @@ mod tests {
                 vcx.run_until_parked();
                 let found = futures::FutureExt::now_or_never(found).unwrap();
                 assert_eq!(found, Some(find::Found::default()), "lifts: {lifts}");
+            }
+        }
+
+        /// Nothing is typed into an ended session, so only a press says which pane of
+        /// a split is meant.
+        #[gpui::test]
+        fn an_ended_split_is_searched_where_it_was_pressed(cx: &mut TestAppContext) {
+            let backend = TestBackend::with_text(PaneId(1), b"above");
+            let mut below = TestBackend::with_text(PaneId(2), b"below")
+                .take_update()
+                .unwrap();
+            below.layout[0].top = 10;
+            if let Some(update) = backend.pending.lock().unwrap().as_mut() {
+                update.layout.append(&mut below.layout);
+                update.screens.append(&mut below.screens);
+            }
+            let (view, vcx) = mount_terminal(Arc::clone(&backend), cx);
+            view.update_in(vcx, |view, window, cx| view.focus_terminal(window, cx));
+            backend.finished.store(true, Ordering::Release);
+            for (row, text, elsewhere) in [(10., "below", "above"), (0., "above", "below")] {
+                let pressed = cell_at(&view, vcx, row, 20.);
+                vcx.simulate_click(pressed, Modifiers::none());
+                // One that is not there takes the selection away.
+                for (sought, places) in [(text, 1), (elsewhere, 0), (text, 1)] {
+                    let found = view.update(vcx, |view, cx| {
+                        view.find(sought, find::Step::Here, px(0.), cx)
+                    });
+                    vcx.run_until_parked();
+                    let found = futures::FutureExt::now_or_never(found).unwrap();
+                    let found = found.map(|found| found.places);
+                    assert_eq!(found, Some(places), "{sought} after a press on {text}");
+                }
             }
         }
 

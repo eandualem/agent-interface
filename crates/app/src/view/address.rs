@@ -90,7 +90,8 @@ impl Address {
         // may go on below, with a wide letter also behind a blank.
         let to_the_edge = end == line.len() || end + 1 == line.len() && after == Some(' ');
         let below = to_the_edge && last + 1 == screen.rows();
-        let unread = closes.is_some() && after.is_some_and(|after| after != ' ');
+        let quoted = closes.is_some() || opened(scheme) == Some('\'');
+        let unread = quoted && after.is_some_and(|after| after != ' ');
         if closed.is_none() && !held && (below || unread || goes_on(screen, first, end)) {
             return None;
         }
@@ -389,6 +390,7 @@ mod tests {
             (40, r#""https://a.dev/?q=a\u0026b=2""#),
             (40, "https://a.dev/in/\u{20ac}100.pdf"),
             (40, "\"https://a.dev/search?q=\u{20ac}\""),
+            (40, "'https://a.dev/search?q=\u{20ac}'"),
             (40, "https://a.dev/pull/1\u{2026} and"),
             (40, "https://a.dev/wiki/Ko\u{308}ln"),
             // The wide letter does not fit the last column, or begins a row.
